@@ -139,12 +139,23 @@ def chat(messages: list[dict], tools: list[dict] | None, lang: str = "en",
             last_provider = name
             stats[name] = {"seconds": round(time.time() - t0, 2), "at": time.time(), "ok": True}
             log.info("%s answered in %.2fs", name, time.time() - t0)
+            try:
+                from .provider_catalog import record_llm_call
+                content_len = len(res.get("content", "") or "")
+                record_llm_call(name, True, tokens_in=0, tokens_out=max(1, content_len // 4))
+            except Exception:
+                pass
             return res
         except ProviderError as e:
             errors.append(str(e))
             stats[name] = {"seconds": round(time.time() - t0, 2), "at": time.time(), "ok": False}
             log.warning("%s", e)
             _cooldown[name] = time.time() + (45 if " 429" in str(e) else 20)
+            try:
+                from .provider_catalog import record_llm_call
+                record_llm_call(name, False, error=str(e)[:120])
+            except Exception:
+                pass
     if not errors:
         blocked = [f"{n} ({p.blocked_reason})" for n, p in config.PROVIDERS.items() if p.blocked_reason]
         extra = f" Blocked by free-only mode: {', '.join(blocked)}." if blocked else ""

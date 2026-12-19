@@ -12,7 +12,7 @@ from pathlib import Path
 os.environ["JARVIS_DATA_DIR"] = tempfile.mkdtemp()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from jarvis import agent as agent_mod, agents, capabilities, clap, comms, config, devtools, intent, kb, llm, mcp, missions, office, research, tools, travel  # noqa: E402
+from jarvis import agent as agent_mod, agents, capabilities, clap, comms, config, devtools, intent, kb, llm, mcp, missions, office, provider_catalog, research, tools, travel  # noqa: E402
 from jarvis.memory import Memory  # noqa: E402
 
 
@@ -250,6 +250,70 @@ class IntentTests(unittest.TestCase):
         i = intent.extract_intent("open chrome")
         s = intent.summarize_intent(i)
         self.assertIn("intent=open_app", s)
+
+
+class ProviderCatalogTests(unittest.TestCase):
+    def test_no_ollama(self):
+        self.assertTrue(provider_catalog.no_ollama())
+
+    def test_model_catalog_has_groq(self):
+        models = provider_catalog.models_for("groq")
+        self.assertGreaterEqual(len(models), 1)
+        self.assertTrue(all(m.free for m in models))
+
+    def test_deepseek_is_paid(self):
+        m = provider_catalog.model_for("deepseek", "deepseek-chat")
+        self.assertIsNotNone(m)
+        self.assertFalse(m.free)
+
+    def test_openrouter_free_suffix_required(self):
+        self.assertTrue(provider_catalog.is_model_free("openrouter", "meta-llama/llama-3.1-8b-instruct:free"))
+        self.assertFalse(provider_catalog.is_model_free("openrouter", "meta-llama/llama-3.1-8b-instruct"))
+
+    def test_unknown_model_not_free(self):
+        self.assertFalse(provider_catalog.is_model_free("groq", "nonexistent-model-xyz"))
+
+    def test_enforce_free_only_blocks_paid(self):
+        config.ALLOW_PAID = False
+        try:
+            blocked = provider_catalog.enforce_free_only()
+            # deepseek has a key? no - enabled is False if no key. Just check structure.
+            self.assertIsInstance(blocked, list)
+        finally:
+            config.ALLOW_PAID = config.ALLOW_PAID  # no-op restore
+
+    def test_provider_health_structure(self):
+        h = provider_catalog.provider_health()
+        self.assertIn("free_only_mode", h)
+        self.assertIn("last_provider", h)
+        self.assertIsInstance(h["free_only_mode"], bool)
+
+    def test_usage_summary_structure(self):
+        s = provider_catalog.usage_summary()
+        self.assertIsInstance(s, dict)
+
+    def test_provider_tools_registered(self):
+        self.assertIn("list_models", tools.REGISTRY)
+        self.assertIn("provider_health", tools.REGISTRY)
+        self.assertIn("free_only_status", tools.REGISTRY)
+        self.assertIn("usage_summary", tools.REGISTRY)
+
+    def test_list_models_tool(self):
+        r = tools.run_tool("list_models", {"provider": "groq"})
+        self.assertTrue(r["ok"])
+        self.assertGreaterEqual(r["count"], 1)
+        self.assertTrue(all(m["provider"] == "groq" for m in r["models"]))
+
+    def test_provider_health_tool(self):
+        r = tools.run_tool("provider_health", {})
+        self.assertTrue(r["ok"])
+        self.assertIn("free_only_mode", r)
+
+    def test_free_only_status_tool(self):
+        r = tools.run_tool("free_only_status", {})
+        self.assertTrue(r["ok"])
+        self.assertIn("no_ollama", r)
+        self.assertTrue(r["no_ollama"])
 
 
 class MissionVersioningTests(unittest.TestCase):

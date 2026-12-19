@@ -6,7 +6,7 @@ import json
 import logging
 import threading
 
-from . import agents, capabilities, comms, config, devtools, fastpath, freeapis, kb, llm, mcp, missions, office, research, tools, travel  # noqa: F401  (modules register their tools)
+from . import agents, capabilities, comms, config, devtools, fastpath, freeapis, kb, llm, mcp, missions, office, provider_catalog, research, tools, travel  # noqa: F401  (modules register their tools)
 import time
 from .fastpath import lang_of
 from .memory import Memory
