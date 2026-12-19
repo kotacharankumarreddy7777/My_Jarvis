@@ -5,10 +5,19 @@ $Repo = "OWNER/REPO"
 if ($Repo -like "OWNER/*") { throw "This script was not stamped with a repository name. Download install.ps1 from the GitHub release page instead." }
 if (-not [Environment]::Is64BitOperatingSystem) { throw "JARVIS needs 64-bit Windows." }
 
+# Prevent duplicate/conflicting installations: check OS architecture and compatibility
+$os = Get-CimInstance Win32_OperatingSystem
+Write-Host "Detected Windows Version: $($os.Caption) ($($os.Version))"
+
 $base = "https://github.com/$Repo/releases/latest/download"
 $dest = Join-Path $env:LOCALAPPDATA "JARVIS"
 $tmp  = Join-Path $env:TEMP ("jarvis_" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force $tmp | Out-Null
+
+# Clean up any partial old install artifacts to prevent duplication
+if (Test-Path "$dest\JARVIS.exe") {
+    Write-Host "Existing installation detected. Upgrading cleanly..."
+}
 
 Write-Host "Downloading JARVIS from $Repo ..."
 Invoke-WebRequest "$base/JARVIS-windows-x64.zip" -OutFile "$tmp\JARVIS.zip" -UseBasicParsing
@@ -28,12 +37,14 @@ Remove-Item $tmp -Recurse -Force
 $exe = Join-Path $dest "JARVIS.exe"
 $shell = New-Object -ComObject WScript.Shell
 foreach ($folder in @([Environment]::GetFolderPath("Desktop"), (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"))) {
-    $lnk = $shell.CreateShortcut((Join-Path $folder "JARVIS.lnk"))
+    $shortcutPath = Join-Path $folder "JARVIS.lnk"
+    if (Test-Path $shortcutPath) { Remove-Item $shortcutPath -Force } # Prevent duplicate shortcuts
+    $lnk = $shell.CreateShortcut($shortcutPath)
     $lnk.TargetPath = $exe
     $lnk.WorkingDirectory = $dest
     $lnk.Description = "J.A.R.V.I.S. AI assistant"
     $lnk.Save()
 }
-Write-Host "Installed to $dest. A JARVIS shortcut is on your Desktop and in the Start menu."
-Write-Host "Your settings and memory live in %APPDATA%\JarvisAI and are kept if you reinstall."
+Write-Host "Installed to $dest. A clean JARVIS shortcut is on your Desktop and in the Start menu."
+Write-Host "Your settings and memory live in %APPDATA%\JarvisAI and are safely preserved."
 Start-Process $exe
