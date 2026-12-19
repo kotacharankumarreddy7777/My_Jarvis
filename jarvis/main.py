@@ -31,6 +31,8 @@ def run_gui() -> int:
     tools.set_approver(ctl.approver)
     tools.on_event = ctl.on_tool_event
     win = MainWindow(bus, ctl)
+    from .ui import PetWidget
+    pet = PetWidget(lambda: (win.show() if win.isHidden() else win.hide(), pet.hide() if win.isVisible() else pet.show()))
     win.show()
     app.aboutToQuit.connect(ctl.shutdown)
 
