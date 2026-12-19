@@ -395,9 +395,10 @@ def resolve_app(query: str, policy: str = "ask") -> dict[str, Any]:
       - "desktop_first": prefer installed desktop app; fall back to web search.
       - "web_first": open the official website.
       - "ask": return candidates and let the caller decide (no side effects).
+
+    Works on all platforms: on non-Windows, discovery yields no apps, but alias
+    resolution and web_fallback still function.
     """
-    if not IS_WIN:
-        return {"resolved": None, "candidates": [], "policy": policy, "error": "not windows"}
     query = query.strip()
     if not query:
         return {"resolved": None, "candidates": [], "policy": policy, "error": "empty query"}
@@ -406,12 +407,12 @@ def resolve_app(query: str, policy: str = "ask") -> dict[str, Any]:
     apps = catalog["apps"]
     q_key = re.sub(r"[^\w]+", "-", query.lower()).strip("-")
 
-    # exact alias match
+    # exact alias match (OS-independent)
     alias_target = _ALIASES.get(q_key)
     if alias_target:
         query = alias_target
 
-    # score all candidates
+    # score all candidates (empty on non-Windows)
     scored = []
     for app in apps:
         score = _match_score(query, app["name"]) or _match_score(query, app["id"])

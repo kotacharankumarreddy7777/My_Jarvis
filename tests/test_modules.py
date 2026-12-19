@@ -166,9 +166,11 @@ class CapabilityTests(unittest.TestCase):
         r = capabilities.resolve_app("chrome", policy="ask")
         self.assertIn("candidates", r)
         self.assertEqual(r["policy"], "ask")
-        # chrome should alias to google chrome and score high
+        # On Windows, chrome aliases to google chrome and scores high.
+        # On non-Windows CI, no apps are discovered, so just check structure.
         names = [c["name"] for c in r["candidates"]]
-        self.assertTrue(any("chrome" in n.lower() for n in names))
+        if capabilities.IS_WIN:
+            self.assertTrue(any("chrome" in n.lower() for n in names))
 
     def test_resolve_app_ambiguous_ask(self):
         r = capabilities.resolve_app("word", policy="ask")
