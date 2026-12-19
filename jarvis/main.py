@@ -16,7 +16,7 @@ def run_gui() -> int:
     from .voice import TTS
 
     app = QApplication(sys.argv)
-    app.setQuitOnLastWindowClosed(False)
+    app.setQuitOnLastWindowClosed(True)
     lock = QLockFile(str(config.DATA_DIR / "jarvis.lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock(200):
