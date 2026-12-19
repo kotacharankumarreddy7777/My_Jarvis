@@ -10,7 +10,7 @@ import re
 import threading
 import time
 
-from . import agents, hardware, llm, tools
+from . import agents, hardware, intent, llm, tools
 from .memory import Memory
 from .tools import ToolError, tool
 
@@ -18,8 +18,9 @@ log = logging.getLogger("jarvis.missions")
 
 PLANNER_PROMPT = """You plan work for JARVIS. Break the user's goal into 1-7 steps for these specialist agents:
 {agents}
-Reply with ONLY JSON: {{"steps":[{{"agent":"researcher","task":"complete self-contained instruction","depends_on":[]}}]}}
+Reply with ONLY JSON: {"steps":[{"agent":"researcher","task":"complete self-contained instruction","depends_on":[],"risk":"low","capabilities":["web_search"],"expected_output":"a list of sources with URLs"}]}
 depends_on lists earlier step numbers (0-based) whose results this step needs. Use few steps; independent steps run in parallel.
+risk is one of: read, low, high. capabilities lists tools the step needs. expected_output describes what the step produces.
 Never plan purchases, payments or sending messages unless the goal says so (those still need the user's approval later)."""
 
 
@@ -40,7 +41,14 @@ def parse_plan(text: str) -> list[dict]:
         deps = s.get("depends_on", [])
         if not isinstance(deps, list) or any(not isinstance(d, int) or not 0 <= d < i for d in deps):
             raise ToolError(f"step {i} depends on a step that does not come before it")
-        out.append({"agent": s["agent"], "task": str(s["task"]).strip(), "depends_on": deps})
+        out.append({
+            "agent": s["agent"],
+            "task": str(s["task"]).strip(),
+            "depends_on": deps,
+            "risk": str(s.get("risk", "low")),
+            "capabilities": list(s.get("capabilities", [])),
+            "expected_output": str(s.get("expected_output", "")),
+        })
     return out
 
 
@@ -64,13 +72,26 @@ class MissionManager:
 
     # ---- persistence helpers
     def get(self, mid: int) -> dict:
-        r = self.mem._query("SELECT id, goal, status, plan, approved_sha, result, ts FROM missions WHERE id=?", (mid,))
+        r = self.mem._query("SELECT id, goal, status, plan, version, approved_sha, result, ts FROM missions WHERE id=?", (mid,))
         if not r:
             raise ToolError("no such mission")
-        i, goal, status, plan, sha, result, ts = r[0]
-        steps = self.mem._query("SELECT idx, agent, task, deps, status, result FROM mission_steps WHERE mission_id=? ORDER BY idx", (mid,))
-        return {"id": i, "goal": goal, "status": status, "approved": sha == plan_sha(json.loads(plan)), "result": result,
-                "steps": [{"idx": a, "agent": b, "task": c, "depends_on": json.loads(d), "status": e, "result": f} for a, b, c, d, e, f in steps]}
+        i, goal, status, plan, version, sha, result, ts = r[0]
+        plan_obj = json.loads(plan)
+        steps_db = self.mem._query("SELECT idx, agent, task, deps, status, result FROM mission_steps WHERE mission_id=? ORDER BY idx", (mid,))
+        step_meta = {s["agent"]: s for s in plan_obj}  # lookup by agent? no—by idx
+        # build idx -> meta from plan
+        meta_by_idx = {s.get("idx", n): s for n, s in enumerate(plan_obj)}
+        steps = []
+        for a, b, c, d, e, f in steps_db:
+            meta = meta_by_idx.get(a, {})
+            steps.append({"idx": a, "agent": b, "task": c, "depends_on": json.loads(d), "status": e, "result": f,
+                          "risk": meta.get("risk", "low"), "capabilities": meta.get("capabilities", []),
+                          "expected_output": meta.get("expected_output", "")})
+        versions = self.mem._query("SELECT version, sha, created, approved FROM plan_versions WHERE mission_id=? ORDER BY version", (mid,))
+        return {"id": i, "goal": goal, "status": status, "version": version,
+                "approved": sha == plan_sha(plan_obj), "result": result,
+                "plan_versions": [{"version": v, "sha": s, "created": c, "approved": bool(a)} for v, s, c, a in versions],
+                "steps": steps}
 
     def list(self) -> list[dict]:
         return [{"id": i, "goal": g[:80], "status": s} for i, g, s in
@@ -84,15 +105,19 @@ class MissionManager:
     # ---- lifecycle
     def create(self, goal: str) -> dict:
         plan = self.planner(goal)
-        mid = self.mem._exec("INSERT INTO missions(ts,goal,status,plan) VALUES(?,?,?,?)",
-                             (time.time(), goal, "awaiting_approval", json.dumps(plan, ensure_ascii=False))).lastrowid
+        plan_json = json.dumps(plan, ensure_ascii=False)
+        sha = plan_sha(plan)
+        mid = self.mem._exec("INSERT INTO missions(ts,goal,status,plan,version) VALUES(?,?,?,?,?)",
+                             (time.time(), goal, "awaiting_approval", plan_json, 1)).lastrowid
+        self.mem._exec("INSERT INTO plan_versions(mission_id,version,plan,sha,created,approved) VALUES(?,?,?,?,?,0)",
+                       (mid, 1, plan_json, sha, time.time()))
         for i, s in enumerate(plan):
             self.mem._exec("INSERT INTO mission_steps(mission_id,idx,agent,task,deps,status) VALUES(?,?,?,?,?,'pending')",
                            (mid, i, s["agent"], s["task"], json.dumps(s["depends_on"])))
         return self.get(mid)
 
     def _plan(self, mid: int) -> list[dict]:
-        return [{"agent": s["agent"], "task": s["task"], "depends_on": s["depends_on"]} for s in self.get(mid)["steps"]]
+        return [dict(s) for s in self.get(mid)["steps"]]
 
     def edit_step(self, mid: int, idx: int, task: str) -> dict:
         m = self.get(mid)
@@ -101,11 +126,26 @@ class MissionManager:
         if not task.strip() or not any(s["idx"] == idx for s in m["steps"]):
             raise ToolError("bad step number or empty task")
         self.mem._exec("UPDATE mission_steps SET task=?, status='pending', result=NULL WHERE mission_id=? AND idx=?", (task.strip(), mid, idx))
-        self.mem._exec("UPDATE missions SET approved_sha=NULL, status='awaiting_approval' WHERE id=?", (mid,))
+        # new plan version: increment, store, invalidate approval
+        new_version = (m["version"] or 1) + 1
+        plan = self._plan(mid)
+        plan_json = json.dumps(plan, ensure_ascii=False)
+        sha = plan_sha(plan)
+        self.mem._exec("UPDATE missions SET plan=?, version=?, approved_sha=NULL, status='awaiting_approval' WHERE id=?",
+                       (plan_json, new_version, mid))
+        self.mem._exec("INSERT INTO plan_versions(mission_id,version,plan,sha,created,approved) VALUES(?,?,?,?,?,0)",
+                       (mid, new_version, plan_json, sha, time.time()))
         return self.get(mid)
 
     def approve(self, mid: int) -> None:
-        self.mem._exec("UPDATE missions SET approved_sha=? WHERE id=?", (plan_sha(self._plan(mid)), mid))
+        r = self.mem._query("SELECT plan, version FROM missions WHERE id=?", (mid,))
+        if not r:
+            raise ToolError("no such mission")
+        plan_obj = json.loads(r[0][0])
+        version = r[0][1]
+        sha = plan_sha(plan_obj)
+        self.mem._exec("UPDATE missions SET approved_sha=? WHERE id=?", (sha, mid))
+        self.mem._exec("UPDATE plan_versions SET approved=1 WHERE mission_id=? AND version=?", (mid, version))
 
     def start(self, mid: int) -> dict:
         m = self.get(mid)
@@ -214,9 +254,15 @@ def register(mem: Memory) -> MissionManager:
                 "plan": [f"{s['idx']}. [{s['agent']}] {s['task']}" + (f" (after {s['depends_on']})" if s["depends_on"] else "") + f"  <{s['status']}>"
                          for s in m["steps"]]}
 
-    @tool("create_mission", "Plan a larger goal as steps for specialist agents. Returns a plan for the user to review; nothing runs yet.",
+    @tool("create_mission", "Plan a larger goal as steps for specialist agents. Returns a plan for the user to review; nothing runs yet. "
+      "If the goal lacks required details, returns a clarifying question instead.",
           {"goal": {"type": "string"}}, level=1)
     def create_mission(goal: str) -> dict:
+        parsed = intent.extract_intent(goal)
+        if parsed.intent == "create_mission" and parsed.missing:
+            return {"ok": False, "missing": parsed.missing,
+                    "question": intent.missing_detail_question(parsed),
+                    "summary": intent.summarize_intent(parsed)}
         return fmt(manager().create(goal))
 
     @tool("run_mission", "Run a planned mission after the user approves the exact plan shown. Steps run in the background.",

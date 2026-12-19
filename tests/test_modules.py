@@ -12,7 +12,7 @@ from pathlib import Path
 os.environ["JARVIS_DATA_DIR"] = tempfile.mkdtemp()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from jarvis import agent as agent_mod, agents, capabilities, clap, comms, config, devtools, kb, llm, mcp, missions, office, research, tools, travel  # noqa: E402
+from jarvis import agent as agent_mod, agents, capabilities, clap, comms, config, devtools, intent, kb, llm, mcp, missions, office, research, tools, travel  # noqa: E402
 from jarvis.memory import Memory  # noqa: E402
 
 
@@ -197,6 +197,107 @@ class CapabilityTests(unittest.TestCase):
         r = capabilities.launch_app_tool("zzz-nonexistent-app-9999", policy="ask")
         self.assertFalse(r["ok"])
         self.assertIn("error", r)
+
+
+class IntentTests(unittest.TestCase):
+    def test_open_app_intent(self):
+        i = intent.extract_intent("open chrome")
+        self.assertEqual(i.intent, "open_app")
+        self.assertEqual(i.lang, "en")
+        self.assertTrue(any(e.kind == "app" and e.value == "chrome" for e in i.entities))
+        self.assertEqual(i.missing, [])
+
+    def test_open_app_telugu(self):
+        i = intent.extract_intent("క్రోమ్ ఓపెన్ చేయి")
+        self.assertEqual(i.intent, "open_app")
+        self.assertEqual(i.lang, "te")
+        self.assertTrue(any(e.kind == "app" for e in i.entities))
+
+    def test_weather_missing_city(self):
+        i = intent.extract_intent("what is the weather")
+        self.assertEqual(i.intent, "get_weather")
+        self.assertIn("city", i.missing)
+
+    def test_weather_with_city(self):
+        i = intent.extract_intent("what is the weather in Hyderabad")
+        self.assertEqual(i.intent, "get_weather")
+        self.assertTrue(any(e.kind == "city" for e in i.entities))
+        self.assertNotIn("city", i.missing)
+
+    def test_stop_intent(self):
+        i = intent.extract_intent("stop")
+        self.assertEqual(i.intent, "stop")
+        self.assertEqual(i.confidence, 1.0)
+
+    def test_missing_detail_question(self):
+        i = intent.extract_intent("what is the weather")
+        q = intent.missing_detail_question(i)
+        self.assertIsNotNone(q)
+        self.assertIn("city", q.lower())
+
+    def test_slot_fill(self):
+        i = intent.extract_intent("what is the weather")
+        self.assertIn("city", i.missing)
+        merged = intent.slot_fill(i, "in Hyderabad")
+        self.assertNotIn("city", merged.missing)
+        self.assertTrue(any(e.kind == "city" and e.value == "Hyderabad" for e in merged.entities))
+
+    def test_unknown_intent(self):
+        i = intent.extract_intent("blah blah xyzzy nonsense")
+        self.assertEqual(i.intent, "unknown")
+
+    def test_summarize_intent(self):
+        i = intent.extract_intent("open chrome")
+        s = intent.summarize_intent(i)
+        self.assertIn("intent=open_app", s)
+
+
+class MissionVersioningTests(unittest.TestCase):
+    def setUp(self):
+        self.mem = newmem()
+        self.order = []
+
+        def runner(agent, task, cancel, ctx=""):
+            self.order.append(task)
+            return {"agent": agent, "ok": True, "result": f"result of {task}"}
+        self.mgr = missions.MissionManager(self.mem, planner=lambda g: [
+            {"agent": "researcher", "task": "A", "depends_on": [], "risk": "read", "capabilities": ["web_search"], "expected_output": "sources"},
+            {"agent": "writer", "task": "B", "depends_on": [0], "risk": "low", "capabilities": ["make_document"], "expected_output": "report"},
+        ], runner=runner)
+
+    def test_create_stores_version_one(self):
+        mid = self.mgr.create("goal")["id"]
+        m = self.mgr.get(mid)
+        self.assertEqual(m["version"], 1)
+        self.assertEqual(len(m["plan_versions"]), 1)
+        self.assertFalse(m["plan_versions"][0]["approved"])
+
+    def test_edit_increments_version_and_invalidates(self):
+        mid = self.mgr.create("g")["id"]
+        self.mgr.approve(mid)
+        self.assertTrue(self.mgr.get(mid)["approved"])
+        self.mgr.edit_step(mid, 1, "B changed")
+        m = self.mgr.get(mid)
+        self.assertEqual(m["version"], 2)
+        self.assertEqual(len(m["plan_versions"]), 2)
+        self.assertFalse(m["approved"])
+        with self.assertRaises(tools.ToolError):
+            self.mgr.start(mid)
+
+    def test_approve_marks_version_approved(self):
+        mid = self.mgr.create("g")["id"]
+        self.mgr.approve(mid)
+        m = self.mgr.get(mid)
+        self.assertTrue(m["approved"])
+        self.assertTrue(m["plan_versions"][0]["approved"])
+
+    def test_plan_steps_have_risk_capabilities_expected_output(self):
+        mid = self.mgr.create("g")["id"]
+        m = self.mgr.get(mid)
+        steps = m["steps"]
+        self.assertEqual(steps[0]["risk"], "read")
+        self.assertIn("web_search", steps[0]["capabilities"])
+        self.assertEqual(steps[0]["expected_output"], "sources")
 
 
 class KnowledgeBaseTests(unittest.TestCase):

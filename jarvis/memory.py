@@ -23,12 +23,14 @@ CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts REAL, tool TEXT, lev
 CREATE TABLE IF NOT EXISTS actions(id INTEGER PRIMARY KEY, ts REAL, tool TEXT, args TEXT, ok INTEGER, summary TEXT);
 CREATE TABLE IF NOT EXISTS schema_version(version INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS approvals(id INTEGER PRIMARY KEY, ts REAL, tool TEXT, args TEXT, detail TEXT, level INTEGER, expires_at REAL, resolved INTEGER DEFAULT 0, result INTEGER);
+CREATE TABLE IF NOT EXISTS plan_versions(id INTEGER PRIMARY KEY, mission_id INTEGER, version INTEGER, plan TEXT, sha TEXT, created REAL, approved INTEGER DEFAULT 0);
 """
 
 # Versioned migrations: (version, sql). Applied in order; each runs once.
 MIGRATIONS = [
     (1, "ALTER TABLE actions ADD COLUMN expires_at REAL"),
     (2, "ALTER TABLE actions ADD COLUMN resolved INTEGER DEFAULT 0"),
+    (3, "ALTER TABLE missions ADD COLUMN version INTEGER DEFAULT 1"),
 ]
 
 
