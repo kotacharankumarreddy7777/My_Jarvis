@@ -152,6 +152,42 @@ class Wave(QWidget):
             p.drawRoundedRect(QRectF(i * bw + 1, (h - bh) / 2, bw - 2, bh), 1.5, 1.5)
 
 
+class BorderGlowWidget(QWidget):
+    """Infinite loop glowing border overlay for screen monitoring."""
+    def __init__(self):
+        super().__init__()
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.t = 0.0
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start(30)
+    
+    def _tick(self):
+        self.t += 0.05
+        self.update()
+        
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        pen = QPen(QColor(CYAN), 6)
+        p.setPen(pen)
+        p.drawRect(3, 3, self.width()-6, self.height()-6)
+
+
+class PetWidget(QWidget):
+    """Compact pet mode."""
+    def __init__(self, toggle_fn):
+        super().__init__()
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setStyleSheet("background: #000; border: 2px solid cyan; border-radius: 20px;")
+        self.setFixedSize(60, 60)
+        lay = QVBoxLayout(self)
+        b = QPushButton("JARVIS")
+        b.clicked.connect(toggle_fn)
+        lay.addWidget(b)
+
 class DragBar(QWidget):
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton and self.window().windowHandle():
