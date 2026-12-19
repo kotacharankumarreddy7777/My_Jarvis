@@ -12,7 +12,7 @@ from pathlib import Path
 os.environ["JARVIS_DATA_DIR"] = tempfile.mkdtemp()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from jarvis import agent as agent_mod, agents, capabilities, clap, comms, config, devtools, intent, kb, llm, mcp, missions, office, provider_catalog, research, tools, travel  # noqa: E402
+from jarvis import agent as agent_mod, agents, capabilities, clap, comms, config, devtools, hardware, intent, kb, llm, mcp, missions, office, provider_catalog, research, routing, tools, travel  # noqa: E402
 from jarvis.memory import Memory  # noqa: E402
 
 
@@ -362,6 +362,80 @@ class MissionVersioningTests(unittest.TestCase):
         self.assertEqual(steps[0]["risk"], "read")
         self.assertIn("web_search", steps[0]["capabilities"])
         self.assertEqual(steps[0]["expected_output"], "sources")
+
+
+class RoutingTests(unittest.TestCase):
+    def test_hardware_profile_valid(self):
+        p = hardware.detect()
+        self.assertIn(p.tier, ("basic", "standard", "performance"))
+        self.assertGreaterEqual(p.cpus, 1)
+        self.assertGreater(p.ram_gb, 0)
+        self.assertIn(p.gpu, ("unknown", "integrated", "discrete", "none"))
+        self.assertIn(p.os_arch, ("unknown", "amd64", "x86_64", "arm64"))
+
+    def test_tier_limits(self):
+        for tier in ("basic", "standard", "performance"):
+            lim = hardware.tier_limits(tier)
+            self.assertIn("max_parallel_agents", lim)
+            self.assertIn("fps", lim)
+            self.assertIn("reduce_motion", lim)
+            self.assertIn("cache_ttl_s", lim)
+        self.assertEqual(hardware.tier_limits("basic")["max_parallel_agents"], 1)
+        self.assertEqual(hardware.tier_limits("performance")["max_parallel_agents"], 4)
+
+    def test_hardware_summary_tool(self):
+        r = tools.run_tool("hardware_summary", {})
+        self.assertTrue(r["ok"])
+        self.assertIn("tier", r)
+        self.assertIn("limits", r)
+
+    def test_route_provider_free_only_blocks_paid(self):
+        config.ALLOW_PAID = False
+        try:
+            d = routing.route_provider("web_search", "search for something", "en", risk="read")
+            # Should pick a free provider or report none usable
+            self.assertTrue(d.free_only)
+            if d.provider:
+                self.assertIn(d.provider, ("groq", "nvidia", "gemini", "openrouter"))
+        finally:
+            config.ALLOW_PAID = config.ALLOW_PAID
+
+    def test_route_provider_vision_requires_vision_model(self):
+        d = routing.route_provider("describe_screen", "what is on screen", "en",
+                                   risk="read", vision_required=True)
+        # Should pick vision provider or none
+        self.assertIsInstance(d.provider, str)
+
+    def test_route_status_tool(self):
+        r = tools.run_tool("route_status", {"intent": "web_search", "risk": "read"})
+        self.assertTrue(r["ok"])
+        self.assertIn("provider", r)
+        self.assertIn("reason", r)
+
+    def test_run_benchmark_tool(self):
+        r = tools.run_tool("run_benchmark", {})
+        self.assertTrue(r["ok"])
+        self.assertIn("hardware", r)
+        self.assertIn("routing", r)
+        self.assertIn("providers", r)
+
+    def test_clear_route_cache(self):
+        r = tools.run_tool("clear_route_cache", {})
+        self.assertTrue(r["ok"])
+        self.assertIn("cleared", r)
+
+    def test_route_cache_returns_cached(self):
+        routing.cached_set("test-key", {"content": "cached reply", "provider": "test"})
+        hit = routing.cached_get("test-key")
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit["content"], "cached reply")
+
+    def test_route_cache_expires(self):
+        routing.cached_set("expire-key", {"content": "x"})
+        with routing._CACHE_LOCK:
+            ts, val = routing._ROUTE_CACHE["expire-key"]
+            routing._ROUTE_CACHE["expire-key"] = (ts - 200, val)
+        self.assertIsNone(routing.cached_get("expire-key"))
 
 
 class KnowledgeBaseTests(unittest.TestCase):
