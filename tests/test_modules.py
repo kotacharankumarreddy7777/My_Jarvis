@@ -12,7 +12,7 @@ from pathlib import Path
 os.environ["JARVIS_DATA_DIR"] = tempfile.mkdtemp()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from jarvis import agent as agent_mod, agents, clap, comms, config, devtools, kb, llm, mcp, missions, office, research, tools, travel  # noqa: E402
+from jarvis import agent as agent_mod, agents, capabilities, clap, comms, config, devtools, kb, llm, mcp, missions, office, research, tools, travel  # noqa: E402
 from jarvis.memory import Memory  # noqa: E402
 
 
@@ -126,6 +126,75 @@ class PermissionTests(unittest.TestCase):
         self.assertIn("expires_at", cols)
         self.assertIn("resolved", cols)
         m.db.close()
+
+
+class CapabilityTests(unittest.TestCase):
+    def test_registry_lists_builtin_capabilities(self):
+        caps = capabilities.REGISTRY_CAPS.list()
+        self.assertGreaterEqual(len(caps), 30)
+        ids = {c.id for c in caps}
+        self.assertIn("open_app", ids)
+        self.assertIn("web_search", ids)
+        self.assertIn("system_info", ids)
+
+    def test_capability_has_required_fields(self):
+        for c in capabilities.REGISTRY_CAPS.list():
+            self.assertIsInstance(c.id, str) and c.id
+            self.assertIsInstance(c.description, str) and c.description
+            self.assertIsInstance(c.category, str) and c.category
+            self.assertIsInstance(c.permission, str)
+            self.assertIsInstance(c.level, int)
+            self.assertIsInstance(c.health, str)
+            self.assertIsInstance(c.available, bool)
+            self.assertIsInstance(c.executor, str)
+            self.assertIsInstance(c.source, str)
+            self.assertIsInstance(c.tags, list)
+
+    def test_categories(self):
+        cats = capabilities.REGISTRY_CAPS.categories()
+        self.assertIn("apps", cats)
+        self.assertIn("web", cats)
+        self.assertIn("system", cats)
+
+    def test_filter_by_category(self):
+        apps = capabilities.REGISTRY_CAPS.list("apps")
+        self.assertGreaterEqual(len(apps), 1)
+        for c in apps:
+            self.assertEqual(c.category, "apps")
+
+    def test_resolve_app_known_alias(self):
+        r = capabilities.resolve_app("chrome", policy="ask")
+        self.assertIn("candidates", r)
+        self.assertEqual(r["policy"], "ask")
+        # chrome should alias to google chrome and score high
+        names = [c["name"] for c in r["candidates"]]
+        self.assertTrue(any("chrome" in n.lower() for n in names))
+
+    def test_resolve_app_ambiguous_ask(self):
+        r = capabilities.resolve_app("word", policy="ask")
+        # ask policy: no web fallback side effect
+        self.assertNotIn("web_fallback", r)
+        self.assertIsInstance(r["candidates"], list)
+
+    def test_resolve_app_web_first_fallback(self):
+        r = capabilities.resolve_app("nonexistent-app-xyz-123", policy="web_first")
+        self.assertIsNotNone(r.get("web_fallback"))
+
+    def test_no_credential_access(self):
+        """Discovery must not reference credential stores/password databases."""
+        import jarvis.capabilities as capmod
+        text = Path(capmod.__file__).read_text(encoding="utf-8")
+        forbidden = ["credential manager", "keyring", "dpapi", "vault",
+                     "cookies", "login data", "web data", "signons", "key3.db",
+                     "credential store", "password vault"]
+        lowered = text.lower()
+        for word in forbidden:
+            self.assertNotIn(word, lowered, f"forbidden credential reference: {word}")
+
+    def test_launch_app_unknown_returns_error(self):
+        r = capabilities.launch_app_tool("zzz-nonexistent-app-9999", policy="ask")
+        self.assertFalse(r["ok"])
+        self.assertIn("error", r)
 
 
 class KnowledgeBaseTests(unittest.TestCase):
