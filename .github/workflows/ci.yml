@@ -1,0 +1,17 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+jobs:
+  test:
+    strategy:
+      matrix: { os: [ubuntu-latest, windows-latest] }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install the light libraries the tests use
+        run: pip install python-docx openpyxl python-pptx pypdf reportlab beautifulsoup4 psutil numpy
+      - name: Unit tests (no network, no microphone, no display needed)
+        run: python -m unittest discover -s tests -v

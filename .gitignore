@@ -1,0 +1,10 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+dist/
+build/
+*.spec
+*.log
+requirements.lock.txt.bak
+JARVIS.txt.moved
