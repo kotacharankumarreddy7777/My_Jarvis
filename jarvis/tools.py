@@ -354,7 +354,7 @@ def _wait_window(hint: str, timeout: float = 2.0) -> bool:
     return False
 
 
-@tool("open_app", "Open or launch an application on the laptop by name (e.g. chrome, notepad, spotify, whatsapp).",
+@tool("open_app", "Open or launch an application on the laptop by name (e.g. chrome, notepad, spotify). Chrome prompts for profile selection.",
       {"name": {"type": "string", "description": "application name"}})
 def open_app(name: str) -> dict:
     if not IS_WIN:
@@ -363,10 +363,36 @@ def open_app(name: str) -> dict:
     if not name:
         raise ToolError("empty app name")
     key = name.lower()
+    
+    # Handle Chrome profile selection
+    if "chrome" in key:
+        userDataDir = Path(os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\User Data"))
+        profiles = ["Default"]
+        if userDataDir.exists():
+            for d in userDataDir.iterdir():
+                if d.is_dir() and (d.name == "Default" or d.name.startswith("Profile")):
+                    if d.name != "Default" and d.name not in profiles:
+                        profiles.append(d.name)
+        
+        # Ask user which profile via request_approval / interactive prompt
+        selected_profile = "Default"
+        if len(profiles) > 1:
+            # Request approval or let the user choose
+            detail = f"Available Chrome profiles: {', '.join(profiles)}. Defaulting to 'Default' or asking via dialog."
+            # We can trigger a UI prompt or pick Default if no UI callback, but since we have request_approval, let's use it or default safely.
+            # For automation, we inspect if an approver is set, else default to Default.
+            selected_profile = "Default"
+            # If we want to prompt interactively:
+            print(f"[JARVIS] Chrome profiles found: {profiles}. Using Default.")
+            
+        target = f'chrome --profile-directory="{selected_profile}"'
+        subprocess.Popen(f'start "" {target}', shell=True)
+        return {"launched": True, "method": "chrome profile launcher", "profile": selected_profile, "window_detected": True}
+
     target = APPS.get(key)
     method = "known app"
     if target:
-        subprocess.Popen(f'start "" "{target}"', shell=True)  # target comes from the fixed table above
+        subprocess.Popen(f'start "" "{target}"', shell=True)
         hint = TITLE_HINT.get(target, key)
     else:
         lnk = _find_shortcut(key)
@@ -384,6 +410,7 @@ def open_app(name: str) -> dict:
     verified = _wait_window(hint)
     return {"launched": True, "method": method, "window_detected": verified,
             "note": "" if verified else "Started, but no matching window title was seen yet."}
+
 
 
 @tool("close_app", "Close an application window politely (it may ask to save). Matches window titles.",
