@@ -21,7 +21,24 @@ CREATE TABLE IF NOT EXISTS missions(id INTEGER PRIMARY KEY, ts REAL, goal TEXT, 
 CREATE TABLE IF NOT EXISTS mission_steps(id INTEGER PRIMARY KEY, mission_id INTEGER, idx INTEGER, agent TEXT, task TEXT, deps TEXT, status TEXT, result TEXT, started REAL, ended REAL);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts REAL, tool TEXT, level INTEGER, args TEXT, approval TEXT, ok INTEGER, summary TEXT);
 CREATE TABLE IF NOT EXISTS actions(id INTEGER PRIMARY KEY, ts REAL, tool TEXT, args TEXT, ok INTEGER, summary TEXT);
+CREATE TABLE IF NOT EXISTS schema_version(version INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS approvals(id INTEGER PRIMARY KEY, ts REAL, tool TEXT, args TEXT, detail TEXT, level INTEGER, expires_at REAL, resolved INTEGER DEFAULT 0, result INTEGER);
 """
+
+# Versioned migrations: (version, sql). Applied in order; each runs once.
+MIGRATIONS = [
+    (1, "ALTER TABLE actions ADD COLUMN expires_at REAL"),
+    (2, "ALTER TABLE actions ADD COLUMN resolved INTEGER DEFAULT 0"),
+]
+
+
+def _current_version(db) -> int:
+    row = db.execute("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").fetchone()
+    return row[0] if row else 0
+
+
+def _set_version(db, version: int) -> None:
+    db.execute("INSERT OR REPLACE INTO schema_version(version) VALUES(?)", (version,))
 
 
 class Memory:
@@ -30,7 +47,22 @@ class Memory:
         self._lock = threading.Lock()
         self.db = sqlite3.connect(str(self.path), check_same_thread=False)
         self.db.executescript(SCHEMA)
+        self.migrate()
         self.db.commit()
+
+    def migrate(self) -> None:
+        """Apply pending schema migrations in order."""
+        cur = _current_version(self.db)
+        for version, sql in MIGRATIONS:
+            if version <= cur:
+                continue
+            try:
+                self.db.execute(sql)
+            except sqlite3.OperationalError:
+                # Column may already exist (e.g. from an older full-schema create); treat as applied.
+                pass
+            _set_version(self.db, version)
+            cur = version
 
     def _exec(self, sql: str, params: tuple = ()):
         with self._lock:

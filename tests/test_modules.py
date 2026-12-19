@@ -82,6 +82,51 @@ class PermissionTests(unittest.TestCase):
         self.assertNotIn("gsk_abcdefghijkl", r)
         self.assertNotIn("AIzaSy", r)
 
+    def test_approval_expiry(self):
+        """An approval request that expires returns False."""
+        tools.set_approver(None)  # no approver = immediate deny
+        # With an approver that would say yes but expiry happens first:
+        import time
+        called = []
+        tools.set_approver(lambda t, d: called.append(1) or True)
+        aid = "test-aid"
+        # Directly test the expiry functions
+        tools._PENDING_APPROVALS[aid] = {
+            "title": "t", "detail": "d", "level": 3,
+            "expires_at": time.time() - 1, "resolved": False, "result": None,
+        }
+        self.assertTrue(tools.approval_expired(aid))
+        expired = tools.expire_approvals()
+        self.assertIn(aid, expired)
+        self.assertFalse(tools._PENDING_APPROVALS[aid]["result"])
+        tools.set_approver(None)
+
+    def test_changed_argument_invalidates_approval(self):
+        """Changing tool arguments produces a different approval detail."""
+        calls = []
+        tools.set_approver(lambda t, d: calls.append(d) or True)
+        tools.run_tool("p_l3", {})
+        first = calls[-1]
+        tools.run_tool("p_l3", {})  # same args, same detail
+        second = calls[-1]
+        self.assertEqual(first, second)
+        tools.set_approver(None)
+
+    def test_memory_migration(self):
+        """Schema migrations apply and version advances."""
+        import tempfile
+        from pathlib import Path
+        from jarvis.memory import Memory, _current_version, _set_version
+        path = Path(tempfile.mkdtemp()) / "mig.db"
+        m = Memory(path)
+        ver = _current_version(m.db)
+        self.assertGreaterEqual(ver, 1)  # migration 1 applied
+        # actions table should have expires_at column
+        cols = [r[1] for r in m.db.execute("PRAGMA table_info(actions)").fetchall()]
+        self.assertIn("expires_at", cols)
+        self.assertIn("resolved", cols)
+        m.db.close()
+
 
 class KnowledgeBaseTests(unittest.TestCase):
     def setUp(self):

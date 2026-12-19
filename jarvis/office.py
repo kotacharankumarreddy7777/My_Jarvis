@@ -300,7 +300,7 @@ def _target(path: str, kind: str) -> Path:
       ["path", "kind", "content"], level=2)
 def make_document(path: str, kind: str, content: str, title: str = "", open_after: bool = False) -> dict:
     p = _target(path, kind)
-    if p.exists() and not tools.request_approval("Overwrite an existing file?", str(p)):
+    if p.exists() and not tools.request_approval("Overwrite an existing file?", str(p), level=2, expires_in=90.0):
         raise ToolError("the user did not allow overwriting this file")
     p.parent.mkdir(parents=True, exist_ok=True)
     if kind in KINDS:
@@ -329,7 +329,7 @@ def make_document(path: str, kind: str, content: str, title: str = "", open_afte
       {"output": {"type": "string"}, "paths": {"type": "string", "description": "paths separated by ;"}}, level=2)
 def zip_files(output: str, paths: str) -> dict:
     out = _target(output, "zip")
-    if out.exists() and not tools.request_approval("Overwrite an existing file?", str(out)):
+    if out.exists() and not tools.request_approval("Overwrite an existing file?", str(out), level=2, expires_in=90.0):
         raise ToolError("the user did not allow overwriting this file")
     n = 0
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:

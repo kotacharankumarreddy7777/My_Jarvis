@@ -99,7 +99,7 @@ def register(mem: Memory) -> None:
         if not (st["addr"] and st["pw"]):
             raise ToolError("email is not set up. Add your address and app password in Settings, or use compose_email.")
         preview = f"From: {st['addr']}\nTo: {to}\nSubject: {subject}\n\n{body[:1500]}"
-        if not tools.request_approval("Send this email?", preview):
+        if not tools.request_approval("Send this email?", preview, level=3, expires_in=90.0):
             return {"ok": False, "error": "The user denied sending this email.", "denied": True}
         msg = email.message.EmailMessage()
         msg["From"], msg["To"], msg["Subject"] = st["addr"], to, subject

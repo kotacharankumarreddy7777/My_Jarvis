@@ -226,7 +226,7 @@ def register(mem: Memory) -> MissionManager:
         if m["status"] == "running":
             raise ToolError("already running")
         plan = "\n".join(f"{s['idx']}. [{s['agent']}] {s['task']}" for s in m["steps"])
-        if not tools.request_approval("Run this mission plan?", f"Goal: {m['goal']}\n\n{plan}"):
+        if not tools.request_approval("Run this mission plan?", f"Goal: {m['goal']}\n\n{plan}", level=3, expires_in=90.0):
             return {"ok": False, "error": "The user denied running this mission.", "denied": True}
         manager().approve(mission_id)
         return fmt(manager().start(mission_id))

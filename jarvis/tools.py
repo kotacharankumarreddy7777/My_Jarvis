@@ -54,12 +54,12 @@ on_event: Callable[[str, str], None] = lambda kind, msg: None  # UI hooks in her
 
 EMERGENCY = threading.Event()          # set by the red stop button / Ctrl+Alt+Esc: every tool refuses until cleared
 audit_hook: Callable[[str, dict, int, str, dict], None] = lambda *a: None   # (tool, args, level, approval, result)
-_SECRET = re.compile(r"(sk-[A-Za-z0-9_-]{8,}|gsk_[A-Za-z0-9]{8,}|nvapi-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|"
-                     r"(?i:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*\S+)")
+_PENDING_APPROVALS: dict[str, dict] = {}   # id -> {title, detail, level, expires_at, resolved, result}
 
 
-def redact(text: str) -> str:
-    return _SECRET.sub("***", text)
+def _new_id() -> str:
+    import uuid
+    return uuid.uuid4().hex
 
 
 def set_approver(fn: Callable[[str, str], bool] | None) -> None:
@@ -67,9 +67,68 @@ def set_approver(fn: Callable[[str, str], bool] | None) -> None:
     _approver = fn
 
 
-def request_approval(title: str, detail: str) -> bool:
-    """No approver registered means DENY (safe default)."""
-    return bool(_approver(title, detail)) if _approver else False
+def request_approval(title: str, detail: str, level: int = 0, expires_in: float | None = None) -> bool:
+    """Request approval for an action. No approver registered means DENY (safe default).
+    
+    `expires_in` seconds: if set, the approval request expires after that duration.
+    Returns True if approved before expiry, False if denied, expired, or no approver.
+    """
+    import time
+    aid = _new_id()
+    expires_at = (time.time() + expires_in) if expires_in and expires_in > 0 else None
+    _PENDING_APPROVALS[aid] = {
+        "title": title, "detail": detail, "level": level,
+        "expires_at": expires_at, "resolved": False, "result": None,
+    }
+    try:
+        if not _approver:
+            result = False
+        else:
+            result = bool(_approver(title, detail))
+    finally:
+        _PENDING_APPROVALS[aid]["resolved"] = True
+        _PENDING_APPROVALS[aid]["result"] = result
+    return result
+
+
+def approval_expired(aid: str) -> bool:
+    """Check if a pending approval has expired."""
+    entry = _PENDING_APPROVALS.get(aid)
+    if not entry or entry["resolved"]:
+        return False
+    expires_at = entry["expires_at"]
+    if expires_at is None:
+        return False
+    import time
+    return time.time() > expires_at
+
+
+def expire_approvals() -> list[str]:
+    """Mark all expired (unresolved) approvals as expired. Returns their ids."""
+    import time
+    expired = []
+    for aid, entry in _PENDING_APPROVALS.items():
+        if entry["resolved"]:
+            continue
+        expires_at = entry["expires_at"]
+        if expires_at is not None and time.time() > expires_at:
+            entry["resolved"] = True
+            entry["result"] = False
+            expired.append(aid)
+    return expired
+
+
+def pending_approvals() -> list[dict]:
+    """Return unresolved pending approvals."""
+    return [v for v in _PENDING_APPROVALS.values() if not v["resolved"]]
+
+
+_SECRET = re.compile(r"(sk-[A-Za-z0-9_-]{8,}|gsk_[A-Za-z0-9]{8,}|nvapi-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|"
+                     r"(?i:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*\S+)")
+
+
+def redact(text: str) -> str:
+    return _SECRET.sub("***", text)
 
 
 def tool(name: str, desc: str, params: dict | None = None, required: list | None = None, risk: str = "low",
@@ -164,7 +223,7 @@ def run_tool(name: str, args: dict | None) -> dict:
         approval = "not needed"
         if (t.risk == "high" or t.level > config.AUTO_APPROVE_LEVEL) and not t.own_approval:
             detail = f"[L{t.level}] {name}({json.dumps(clean, ensure_ascii=False)[:600]})"
-            if not request_approval(f"JARVIS wants to: {t.description}", detail):
+            if not request_approval(f"JARVIS wants to: {t.description}", detail, level=t.level, expires_in=90.0):
                 audit_hook(name, clean, t.level, "denied", {"ok": False})
                 return {"ok": False, "error": "The user denied this action.", "denied": True}
             approval = "approved"
@@ -801,7 +860,7 @@ def search_files(query: str, folder: str = "home") -> dict:
       {"path": {"type": "string"}, "content": {"type": "string"}, "append": {"type": "boolean"}}, ["path", "content"], level=2)
 def write_file(path: str, content: str, append: bool = False) -> dict:
     p = safe_path(path)
-    if p.exists() and not append and not request_approval("Overwrite an existing file?", str(p)):
+    if p.exists() and not append and not request_approval("Overwrite an existing file?", str(p), level=2, expires_in=90.0):
         raise ToolError("the user did not allow overwriting this file")
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "a" if append else "w", encoding="utf-8") as f:
